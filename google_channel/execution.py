@@ -16,14 +16,16 @@ from .analysis import Analysis
 from .video_pricing import RETIRED_VIDEO_MODELS, OMNI_MODEL, OMNI_MODELS
 from .omni import OmniExecution, payload as omni_payload
 
-MODEL = 'gemini-nano-banana-2.1'
+MODEL = 'gemini-nano-banana-3'
 ADVERTISED_IMAGE_MODELS = (
+    'gemini-nano-banana-3',
     'gemini-nano-banana-2.1',
     'gemini-3-pro-image',
     'gemini-3.1-flash-image',
     'gemini-3.1-flash-lite-image',
 )
 IMAGE_MODELS = {
+    'gemini-nano-banana-3',
     'gemini-nano-banana-2.1',
     'gemini-3.1-flash-lite-image',
     'gemini-3.1-flash-image',
@@ -41,6 +43,11 @@ IMAGE_PREVIEW_FALLBACKS = {
     'gemini-3-pro-image': 'gemini-3-pro-image-preview',
 }
 IMAGE_PRICE_TABLE = {
+    'gemini-nano-banana-3': {
+        'image_output_usd': Decimal('0.0336'),
+        'input_per_1m_usd': Decimal('1.50'),
+        'text_output_per_1m_usd': Decimal('7.50'),
+    },
     'gemini-nano-banana-2.1': {
         'image_output_usd': Decimal('0.0336'),
         'input_per_1m_usd': Decimal('1.50'),

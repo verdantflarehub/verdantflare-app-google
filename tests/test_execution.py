@@ -74,7 +74,7 @@ class ExecutionTest(unittest.TestCase):
         self.assertEqual(result.json()['call_id'], original['call_id'])
 
     def test_native_call_and_encrypted_result_survive_archival(self):
-        self.assertEqual(MODEL, 'gemini-nano-banana-2.1')
+        self.assertEqual(MODEL, 'gemini-nano-banana-3')
         result = self.submit()
         self.assertEqual(result.status_code, 200, result.text)
         value = result.json()
@@ -144,6 +144,7 @@ class ExecutionTest(unittest.TestCase):
             self.assertIn(self.submit(**change).status_code, {400, 409})
         self.assertEqual(self.requests, [])
         expected_settlements = {
+            'gemini-nano-banana-3': ('gemini-nano-banana-3', '0.0336', 'price_table'),
             'gemini-nano-banana-2.1': ('gemini-nano-banana-2.1', '0.0336', 'price_table'),
             'gemini-3.1-flash-lite-image': ('gemini-3.1-flash-lite-image', '0.0336', 'price_table'),
             'gemini-3.1-flash-image': ('gemini-3.1-flash-image', '0.0672', 'price_table'),
@@ -168,27 +169,27 @@ class ExecutionTest(unittest.TestCase):
         chart_yaml = Path(__file__).resolve().parents[2] / 'verdantflare-market' / 'charts' / 'google' / 'channel.yaml'
         if chart_yaml.is_file():
             loaded = image_capabilities(chart_yaml)
-            self.assertEqual(len(loaded), 8)
+            self.assertEqual(len(loaded), 10)
             self.assertEqual(
                 [item['model_id'] for item in loaded if item['operation'] == 'image.generate'],
-                ['gemini-nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'],
+                ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'],
             )
             self.assertEqual(
                 [item['display_name'] for item in loaded if item['operation'] == 'image.generate'],
-                ['Nano Banana 2.1', 'Nano Banana Pro', 'Nano Banana 2', 'Nano Banana 2 Lite'],
+                ['Nano Banana 3', 'Nano Banana 2.1', 'Nano Banana Pro', 'Nano Banana 2', 'Nano Banana 2 Lite'],
             )
         cap_res = self.api.get('/v1/capabilities', headers=self.headers)
         self.assertEqual(cap_res.status_code, 200, cap_res.text)
         cap_body = cap_res.json()
         self.assertEqual(cap_body['schema_version'], 1)
         self.assertEqual(cap_body['channel_id'], 'google')
-        self.assertEqual(cap_body['default_model_id'], 'gemini-nano-banana-2.1')
+        self.assertEqual(cap_body['default_model_id'], 'gemini-nano-banana-3')
         self.assertEqual(cap_body['execution_state'], 'enabled')
         self.assertEqual(
             cap_body['models'],
-            ['gemini-nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'],
+            ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'],
         )
-        self.assertEqual(len(cap_body['capabilities']), 8)
+        self.assertEqual(len(cap_body['capabilities']), 10)
         self.google.accepting = False
         draining_cap = self.api.get('/v1/capabilities', headers=self.headers).json()
         self.assertEqual(draining_cap['execution_state'], 'disabled')
