@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 import httpx
 from starlette.testclient import TestClient
 
-from google_channel.execution import MODEL, video_payload
+from google_channel.execution import MODEL, image_settlement_amount, video_payload
 from google_channel.metadata import image_capabilities, video_capabilities
 from google_channel.profile import DEFAULT_ORIGIN
 from google_channel.server import Google, create_execution
@@ -148,9 +148,9 @@ class ExecutionTest(unittest.TestCase):
             'gemini-nano-banana-2.1': ('gemini-nano-banana-2.1', '0.0336', 'price_table'),
             'gemini-3.1-flash-lite-image': ('gemini-3.1-flash-lite-image', '0.0336', 'price_table'),
             'gemini-3.1-flash-image': ('gemini-3.1-flash-image', '0.0672', 'price_table'),
-            'gemini-3-pro-image': ('gemini-3-pro-image', '0.134', 'price_table'),
+            'gemini-3-pro-image': ('gemini-3-pro-image', '0.1344', 'price_table'),
             'gemini-2.5-flash-image': ('gemini-2.5-flash-image', None, 'unknown'),
-            'gemini-3-pro-image-preview': ('gemini-3-pro-image', '0.134', 'price_table'),
+            'gemini-3-pro-image-preview': ('gemini-3-pro-image', '0.1344', 'price_table'),
             'gemini-3.1-flash-image-preview': ('gemini-3.1-flash-image', '0.0672', 'price_table'),
         }
         for valid_model, (canonical_model, expected_amount, expected_source) in expected_settlements.items():
@@ -288,11 +288,13 @@ class ExecutionTest(unittest.TestCase):
 
         res_2k = self.submit('task-916-2k', payload={'prompt': 'vertical portrait 2k', 'aspect_ratio': '9:16', 'resolution': '2k'}, budget_limit='2')
         self.assertEqual(res_2k.status_code, 200, res_2k.text)
+        self.assertEqual(res_2k.json()['settlement']['amount'], '0.0504')
         body_2k = json.loads(self.requests[-1].content)
         self.assertEqual(body_2k['generationConfig']['imageConfig'], {'aspectRatio': '9:16', 'imageSize': '2K'})
 
         res_4k = self.submit('task-169-4k', payload={'prompt': 'landscape 4k', 'aspect_ratio': '16:9', 'resolution': '4k'}, budget_limit='2')
         self.assertEqual(res_4k.status_code, 200, res_4k.text)
+        self.assertEqual(res_4k.json()['settlement']['amount'], '0.1134')
         body_4k = json.loads(self.requests[-1].content)
         self.assertEqual(body_4k['generationConfig']['imageConfig'], {'aspectRatio': '16:9', 'imageSize': '4K'})
 
@@ -301,6 +303,106 @@ class ExecutionTest(unittest.TestCase):
 
         bad = self.submit('task-bad-ar', payload={'prompt': 'bad ar', 'aspect_ratio': 'invalid-ratio'}, budget_limit='2')
         self.assertEqual(bad.status_code, 400)
+
+    def test_image_settlement_scales_by_usage_modality_resolution_and_downgrade(self):
+        # Verified live Google usageMetadata shapes for Nano Banana 3 (1K / 2K / 4K)
+        nb3_1k_usage = {
+            'promptTokenCount': 10,
+            'candidatesTokenCount': 1120,
+            'totalTokenCount': 1629,
+            'promptTokensDetails': [{'modality': 'TEXT', 'tokenCount': 10}],
+            'candidatesTokensDetails': [{'modality': 'IMAGE', 'tokenCount': 1120}],
+            'thoughtsTokenCount': 499,
+            'serviceTier': 'standard',
+        }
+        nb3_2k_usage = {
+            'promptTokenCount': 10,
+            'candidatesTokenCount': 1680,
+            'totalTokenCount': 1974,
+            'promptTokensDetails': [{'modality': 'TEXT', 'tokenCount': 10}],
+            'candidatesTokensDetails': [{'modality': 'IMAGE', 'tokenCount': 1680}],
+            'thoughtsTokenCount': 284,
+            'serviceTier': 'standard',
+        }
+        nb3_4k_usage = {
+            'promptTokenCount': 10,
+            'candidatesTokenCount': 3780,
+            'totalTokenCount': 4213,
+            'promptTokensDetails': [{'modality': 'TEXT', 'tokenCount': 10}],
+            'candidatesTokensDetails': [{'modality': 'IMAGE', 'tokenCount': 3780}],
+            'thoughtsTokenCount': 423,
+            'serviceTier': 'standard',
+        }
+        self.assertEqual(image_settlement_amount('gemini-nano-banana-3', nb3_1k_usage, resolution='1k'), '0.0373575')
+        self.assertEqual(image_settlement_amount('gemini-nano-banana-3', nb3_2k_usage, resolution='2k'), '0.052545')
+        self.assertEqual(image_settlement_amount('gemini-nano-banana-3', nb3_4k_usage, resolution='4k'), '0.1165875')
+
+        # Mixed IMAGE + TEXT output modalities in candidatesTokensDetails
+        pro_4k_mixed = {
+            'promptTokenCount': 560,
+            'candidatesTokenCount': 2050,
+            'candidatesTokensDetails': [
+                {'modality': 'IMAGE', 'tokenCount': 2000},
+                {'modality': 'TEXT', 'tokenCount': 50},
+            ],
+            'thoughtsTokenCount': 100,
+        }
+        # 560 * $2/1M ($0.00112) + (50 + 100) * $12/1M ($0.0018) + 2000 * $120/1M ($0.24) = $0.24292
+        self.assertEqual(image_settlement_amount('gemini-3-pro-image', pro_4k_mixed, resolution='4k'), '0.24292')
+
+        # Resolution fallback across models when upstream omits usageMetadata
+        self.assertEqual(image_settlement_amount('gemini-3.1-flash-image', None, resolution='1k'), '0.0672')
+        self.assertEqual(image_settlement_amount('gemini-3.1-flash-image', None, resolution='2k'), '0.1008')
+        self.assertEqual(image_settlement_amount('gemini-3.1-flash-image', None, resolution='4k'), '0.1512')
+        self.assertEqual(image_settlement_amount('gemini-3-pro-image', None, resolution='2k'), '0.1344')
+        self.assertEqual(image_settlement_amount('gemini-3-pro-image', None, resolution='4k'), '0.24')
+        self.assertEqual(image_settlement_amount('gemini-3.1-flash-lite-image', None, resolution='4k'), '0.0336')
+
+        # End-to-end persistence of usage_json and HTTP 400 imageSize downgrade fallback
+        state = {'calls': 0}
+        def custom_upstream(request):
+            state['calls'] += 1
+            req_json = json.loads(request.content)
+            img_cfg = req_json.get('generationConfig', {}).get('imageConfig', {})
+            if request.url.path.endswith('gemini-3.1-flash-lite-image:generateContent') and 'imageSize' in img_cfg:
+                return httpx.Response(400, json={'error': {'message': 'Invalid imageSize for model'}})
+            if img_cfg.get('imageSize') == '4K':
+                return httpx.Response(200, json={
+                    'responseId': 'resp-4k',
+                    'usageMetadata': nb3_4k_usage,
+                    'candidates': [{'content': {'parts': [{'inlineData': {'mimeType': 'image/png', 'data': IMAGE}}]}}],
+                })
+            return httpx.Response(200, json={
+                'responseId': 'resp-fallback-1k',
+                'candidates': [{'content': {'parts': [{'inlineData': {'mimeType': 'image/png', 'data': IMAGE}}]}}],
+            })
+
+        custom_client = httpx.Client(transport=httpx.MockTransport(custom_upstream))
+        try:
+            custom_google = Google(self.store, custom_client)
+            custom_api = TestClient(create_execution(custom_google, 'e' * 40))
+            try:
+                live_4k = custom_api.post('/v1/calls', headers=self.headers, json={
+                    'idempotency_key': 'live-nb3-4k', 'task_id': 'live-nb3-4k',
+                    'model_id': 'gemini-nano-banana-3', 'capability': 'image',
+                    'payload': {'prompt': 'test 4k', 'resolution': '4k'}, 'budget_limit': '1',
+                }).json()
+                self.assertEqual(live_4k['state'], 'completed')
+                self.assertEqual(live_4k['settlement']['amount'], '0.1165875')
+                self.assertEqual(live_4k['usage']['candidatesTokensDetails'], [{'modality': 'IMAGE', 'tokenCount': 3780}])
+                self.assertEqual(live_4k['usage']['thoughtsTokenCount'], 423)
+
+                downgraded = custom_api.post('/v1/calls', headers=self.headers, json={
+                    'idempotency_key': 'downgrade-4k', 'task_id': 'downgrade-4k',
+                    'model_id': 'gemini-3.1-flash-lite-image', 'capability': 'image',
+                    'payload': {'prompt': 'test downgrade', 'resolution': '4k'}, 'budget_limit': '1',
+                }).json()
+                self.assertEqual(downgraded['state'], 'completed')
+                self.assertEqual(downgraded['settlement']['amount'], '0.0336')
+            finally:
+                custom_api.close()
+        finally:
+            custom_client.close()
 
 
 if __name__ == '__main__':

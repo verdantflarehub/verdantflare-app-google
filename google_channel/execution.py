@@ -44,43 +44,105 @@ IMAGE_PREVIEW_FALLBACKS = {
 }
 IMAGE_PRICE_TABLE = {
     'gemini-nano-banana-3': {
-        'image_output_usd': Decimal('0.0336'),
         'input_per_1m_usd': Decimal('1.50'),
         'text_output_per_1m_usd': Decimal('7.50'),
+        'image_output_per_1m_usd': Decimal('30.00'),
+        'image_tokens_by_resolution': {'1k': 1120, '2k': 1680, '4k': 3780},
     },
     'gemini-nano-banana-2.1': {
-        'image_output_usd': Decimal('0.0336'),
         'input_per_1m_usd': Decimal('1.50'),
         'text_output_per_1m_usd': Decimal('7.50'),
+        'image_output_per_1m_usd': Decimal('30.00'),
+        'image_tokens_by_resolution': {'1k': 1120, '2k': 1680, '4k': 3780},
     },
     'gemini-3.1-flash-lite-image': {
-        'image_output_usd': Decimal('0.0336'),
         'input_per_1m_usd': Decimal('0.25'),
         'text_output_per_1m_usd': Decimal('1.50'),
+        'image_output_per_1m_usd': Decimal('30.00'),
+        'image_tokens_by_resolution': {'1k': 1120, '2k': 1120, '4k': 1120},
     },
     'gemini-3.1-flash-image': {
-        'image_output_usd': Decimal('0.0672'),
         'input_per_1m_usd': Decimal('0.50'),
         'text_output_per_1m_usd': Decimal('3.00'),
+        'image_output_per_1m_usd': Decimal('60.00'),
+        'image_tokens_by_resolution': {'1k': 1120, '2k': 1680, '4k': 2520},
     },
     'gemini-3-pro-image': {
-        'image_output_usd': Decimal('0.134'),
         'input_per_1m_usd': Decimal('2.00'),
         'text_output_per_1m_usd': Decimal('12.00'),
+        'image_output_per_1m_usd': Decimal('120.00'),
+        'image_tokens_by_resolution': {'1k': 1120, '2k': 1120, '4k': 2000},
     },
 }
 
 
-def image_settlement_amount(model_id, usage_metadata=None):
+def safe_image_usage(usage_metadata):
+    if not isinstance(usage_metadata, dict):
+        return None
+    result = {}
+    for key in (
+        'promptTokenCount', 'candidatesTokenCount', 'thoughtsTokenCount',
+        'cachedContentTokenCount', 'toolUsePromptTokenCount', 'totalTokenCount',
+    ):
+        number = usage_metadata.get(key)
+        if type(number) is int and 0 <= number <= 10**12:
+            result[key] = number
+    tier = usage_metadata.get('serviceTier')
+    if isinstance(tier, str) and 1 <= len(tier) <= 32:
+        result['serviceTier'] = tier
+    for key in ('promptTokensDetails', 'candidatesTokensDetails'):
+        entries = usage_metadata.get(key)
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 16:
+            continue
+        cleaned = []
+        valid = True
+        for item in entries:
+            modality = item.get('modality') if isinstance(item, dict) else None
+            count = item.get('tokenCount') if isinstance(item, dict) else None
+            if not (isinstance(modality, str) and 1 <= len(modality) <= 32
+                    and type(count) is int and 0 <= count <= 10**12):
+                valid = False
+                break
+            cleaned.append({'modality': modality.upper(), 'tokenCount': count})
+        if valid and cleaned:
+            result[key] = cleaned
+    return result or None
+
+
+def image_settlement_amount(model_id, usage_metadata=None, *, resolution=None):
     canonical = IMAGE_MODEL_ALIASES.get(model_id, model_id)
     pricing = IMAGE_PRICE_TABLE.get(canonical)
     if pricing is None:
         return None
-    total = pricing['image_output_usd']
-    if isinstance(usage_metadata, dict):
-        prompt_tokens = usage_metadata.get('promptTokenCount')
-        if type(prompt_tokens) is int and prompt_tokens > 0:
-            total += (Decimal(prompt_tokens) * pricing['input_per_1m_usd']) / Decimal('1000000')
+    tokens_by_res = pricing['image_tokens_by_resolution']
+    res_key = resolution.strip().lower() if isinstance(resolution, str) else '1k'
+    if res_key not in tokens_by_res:
+        res_key = '1k'
+    clean_usage = safe_image_usage(usage_metadata) or {}
+    details = clean_usage.get('candidatesTokensDetails')
+    cand_total = clean_usage.get('candidatesTokenCount')
+    if isinstance(details, list) and any(
+        item['modality'] == 'IMAGE' and item['tokenCount'] > 0 for item in details
+    ):
+        image_tokens = sum(item['tokenCount'] for item in details if item['modality'] == 'IMAGE')
+        text_out_tokens = sum(item['tokenCount'] for item in details if item['modality'] != 'IMAGE')
+        if type(cand_total) is int and cand_total > image_tokens + text_out_tokens:
+            text_out_tokens += cand_total - (image_tokens + text_out_tokens)
+    else:
+        known_tiers = set(tokens_by_res.values())
+        if type(cand_total) is int and cand_total in known_tiers:
+            image_tokens = cand_total
+            text_out_tokens = 0
+        else:
+            image_tokens = tokens_by_res[res_key]
+            text_out_tokens = max(0, cand_total - image_tokens) if type(cand_total) is int else 0
+    prompt_tokens = clean_usage.get('promptTokenCount', 0) + clean_usage.get('toolUsePromptTokenCount', 0)
+    thought_tokens = clean_usage.get('thoughtsTokenCount', 0)
+    total = (
+        Decimal(prompt_tokens) * pricing['input_per_1m_usd']
+        + Decimal(text_out_tokens + thought_tokens) * pricing['text_output_per_1m_usd']
+        + Decimal(image_tokens) * pricing['image_output_per_1m_usd']
+    ) / Decimal('1000000')
     quantized = total.quantize(Decimal('0.00000001')).normalize()
     return amount(format(quantized, 'f'))
 VIDEO_MODELS = {
@@ -230,8 +292,10 @@ class Execution:
         image_cfg = {}
         if value.get('aspect_ratio'):
             image_cfg['aspectRatio'] = value['aspect_ratio']
+        effective_resolution = None
         if value.get('resolution') and model != 'gemini-2.5-flash-image':
-            image_cfg['imageSize'] = IMAGE_RESOLUTION_MAP[value['resolution']]
+            effective_resolution = value['resolution']
+            image_cfg['imageSize'] = IMAGE_RESOLUTION_MAP[effective_resolution]
         if image_cfg:
             gen_cfg['imageConfig'] = image_cfg
         req_body = {'contents': [{'parts': parts}], 'generationConfig': gen_cfg}
@@ -262,6 +326,7 @@ class Execution:
                             if len(content) > 48 * 1024 * 1024:
                                 return self.calls.project(row)
                 if status == 400 and 'imageSize' in gen_cfg.get('imageConfig', {}) and b'imagesize' in bytes(content).lower():
+                    effective_resolution = None
                     retry_img_cfg = {k: v for k, v in gen_cfg['imageConfig'].items() if k != 'imageSize'}
                     retry_gen_cfg = {**gen_cfg}
                     if retry_img_cfg:
@@ -326,12 +391,18 @@ class Execution:
                     )
                 remote = data.get('responseId')
                 remote = remote if isinstance(remote, str) and len(remote) <= 256 else None
-                settlement = image_settlement_amount(model, data.get('usageMetadata')) if output else None
+                raw_usage = data.get('usageMetadata')
+                clean_usage = safe_image_usage(raw_usage)
+                settlement = (
+                    image_settlement_amount(model, raw_usage, resolution=effective_resolution)
+                    if output else None
+                )
                 self.finish(
                     row['id'],
                     output,
                     remote,
                     settlement=settlement,
+                    usage=clean_usage,
                     reason_code=None if output else failure_reason,
                 )
             except (ValueError, TypeError, AttributeError):
@@ -501,8 +572,9 @@ class Execution:
             pass
         return self.calls.project(self.calls.get(organization, call_id, caller))
 
-    def finish(self, call_id, output, provider_id, *, settlement=None, reason_code=None):
+    def finish(self, call_id, output, provider_id, *, settlement=None, usage=None, reason_code=None):
         timestamp = now()
+        usage_json = json.dumps(usage, separators=(',', ':')) if usage is not None else None
         with self.calls.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT state FROM channel_calls WHERE id=?', (call_id,)).fetchone()
@@ -514,14 +586,14 @@ class Execution:
             if output and settlement is not None:
                 db.execute(
                     "UPDATE channel_calls SET state='completed',accepted=1,provider_request_id=?,"
-                    "settlement_amount=?,settlement_source='price_table',updated_at=?,finished_at=?, "
+                    "settlement_amount=?,settlement_source='price_table',usage_json=?,updated_at=?,finished_at=?, "
                     "revision=revision+1 WHERE id=?",
-                    (provider_id, amount(settlement), timestamp, timestamp, call_id),
+                    (provider_id, amount(settlement), usage_json, timestamp, timestamp, call_id),
                 )
             else:
-                db.execute('UPDATE channel_calls SET state=?,accepted=1,provider_request_id=?,reason_code=?,updated_at=?,finished_at=?, '
+                db.execute('UPDATE channel_calls SET state=?,accepted=1,provider_request_id=?,reason_code=?,usage_json=?,updated_at=?,finished_at=?, '
                            'revision=revision+1 WHERE id=?',
-                           ('completed' if output else 'failed', provider_id, None if output else reason_code, timestamp, timestamp, call_id))
+                           ('completed' if output else 'failed', provider_id, None if output else reason_code, usage_json, timestamp, timestamp, call_id))
 
     def result(self, organization, caller, call_id):
         row = self.calls.get(organization, call_id, caller)
