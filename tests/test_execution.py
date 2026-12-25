@@ -46,7 +46,7 @@ class ExecutionTest(unittest.TestCase):
         self.google = Google(self.store, self.client)
         self.account = self.google.accounts.create('org', 'admin', 'create', {'api_url': DEFAULT_ORIGIN,
             'api_key': 'synthetic-google-key-long-enough', 'proxy': {'mode': 'direct'}, 'default': True,
-            'registration': {'budget_limit': '10'}})
+            'registration': {}})
         self.account = self.google.accounts.checked('org', 'admin', self.account['account_id'], 1, 'active')
         self.api = TestClient(create_execution(self.google, 'e' * 40))
         self.headers = {'Authorization': 'Bearer ' + 'e' * 40, 'X-Organization-Id': 'org', 'X-Caller-Id': 'image-mcp'}
@@ -59,7 +59,7 @@ class ExecutionTest(unittest.TestCase):
     def submit(self, operation='task', **changes):
         return self.api.post('/v1/calls', headers=self.headers, json={
             'idempotency_key': operation, 'task_id': operation, 'model_id': MODEL, 'capability': 'image',
-            'payload': {'prompt': 'synthetic test'}, 'budget_limit': '6', **changes})
+            'payload': {'prompt': 'synthetic test'}, **changes})
 
     def test_draining_rejects_new_submission_but_allows_original_call_read(self):
         original = self.submit().json()
@@ -103,10 +103,18 @@ class ExecutionTest(unittest.TestCase):
         self.assertIsNone(first['accepted'])
         self.assertEqual(first['state'], 'acceptance_unknown')
         self.assertEqual(self.submit().json(), first)
-        self.assertEqual(self.submit('another').json()['error'], 'budget_exceeded')
         self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.submit('another').json()['state'], 'acceptance_unknown')
+        self.assertEqual(len(self.requests), 2)
         reopened = Google(Store(str(self.path), self.key), self.client)
         self.assertEqual(reopened.calls.by_operation('org', 'image-mcp', 'task'), first)
+
+    def test_image_budget_is_read_only(self):
+        spec = dict(capability="image", model_id=MODEL, count=2, reference_count=1, resolution="2k")
+        response = self.api.post("/v1/budget", headers=self.headers, json=spec)
+        self.assertEqual(response.json(), dict(count=2, amount=None, unit="USD", reason="rate_unknown"))
+        self.assertEqual(self.google.calls.list("org")["total"], 0)
+        self.assertEqual(self.requests, [])
 
     def test_explicit_rejection_releases_reservation(self):
         self.mode = 'reject'
@@ -125,13 +133,13 @@ class ExecutionTest(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
 
         self.mode = 'text_only_stop'
-        stop_res = self.submit('task-stop', budget_limit='1').json()
+        stop_res = self.submit('task-stop').json()
         self.assertEqual(stop_res['state'], 'failed')
         self.assertTrue(stop_res['accepted'])
         self.assertEqual(stop_res['reason_code'], 'no_image_returned')
 
         self.mode = 'prompt_blocked'
-        block_res = self.submit('task-block', budget_limit='1').json()
+        block_res = self.submit('task-block').json()
         self.assertEqual(block_res['state'], 'failed')
         self.assertTrue(block_res['accepted'])
         self.assertEqual(block_res['reason_code'], 'prohibited_content')
@@ -141,7 +149,7 @@ class ExecutionTest(unittest.TestCase):
                        {'model_id': 'imagen-4-ultra'},
                        {'payload': {'prompt': 'test', 'images': [{'url': 'https://unapproved.example/x.png'}]}},
                        {'payload': {'prompt': 'test', 'images': [{'mime_type': 'image/png', 'data': 'invalid'}]}}):
-            self.assertIn(self.submit(**change).status_code, {400, 409})
+            self.assertIn(self.submit(**change).status_code, {422} if 'budget_limit' in change else {400, 409})
         self.assertEqual(self.requests, [])
         expected_settlements = {
             'gemini-nano-banana-3': ('gemini-nano-banana-3', '0.0336', 'price_table'),
@@ -154,7 +162,7 @@ class ExecutionTest(unittest.TestCase):
             'gemini-3.1-flash-image-preview': ('gemini-3.1-flash-image', '0.0672', 'price_table'),
         }
         for valid_model, (canonical_model, expected_amount, expected_source) in expected_settlements.items():
-            res = self.submit(f'valid-{valid_model}', model_id=valid_model, budget_limit='1')
+            res = self.submit(f'valid-{valid_model}', model_id=valid_model)
             self.assertEqual(res.status_code, 200, res.text)
             body = res.json()
             self.assertEqual(body['model_id'], canonical_model)
@@ -215,13 +223,12 @@ class ExecutionTest(unittest.TestCase):
         original_payload = {'prompt': 'veo test', 'duration': 4, 'resolution': '720p', 'aspect_ratio': '16:9'}
         # Existing intent was created before the provider's shutdown, not by a new API call.
         legacy, _ = self.google.calls.reserve('org', 'video-mcp', 'veo-task', 'veo-task',
-            'veo-3.1-lite-generate-preview', video_payload(original_payload), None, '2', media='video')
+            'veo-3.1-lite-generate-preview', video_payload(original_payload), None, media='video')
         self.google.calls.accepted(legacy['id'], 'models/veo-3.1-lite-generate-preview/operations/op-123')
         self.google.calls.observed(legacy['id'], 'in_progress')
         submitted = self.api.post('/v1/calls', headers=video_headers, json={
             'idempotency_key': 'veo-task', 'task_id': 'veo-task', 'model_id': 'veo-3.1-lite-generate-preview',
-            'capability': 'video', 'payload': original_payload,
-            'budget_limit': '2'})
+            'capability': 'video', 'payload': original_payload})
         self.assertEqual(submitted.status_code, 200, submitted.text)
         call = submitted.json()
         self.assertEqual(call['state'], 'in_progress')
@@ -239,7 +246,7 @@ class ExecutionTest(unittest.TestCase):
                       'veo-3.1-generate-preview'):
             with self.subTest(model=model):
                 quote = self.api.post('/v1/video-preflight', headers=video_headers, json={
-                    'model_id': model, 'payload': {'prompt': 'test'}, 'budget_limit': '2'})
+                    'model_id': model, 'payload': {'prompt': 'test'}})
                 self.assertEqual(quote.status_code, 200)
                 self.assertFalse(quote.json()['can_submit'])
                 self.assertEqual(quote.json()['blocked_reason'], 'model_retired')
@@ -247,7 +254,7 @@ class ExecutionTest(unittest.TestCase):
                 self.assertEqual(quote.json()['model_status']['retired_on'], '2026-10-22')
                 rejected = self.api.post('/v1/calls', headers=video_headers, json={
                     'idempotency_key': model, 'task_id': model, 'model_id': model, 'capability': 'video',
-                    'payload': {'prompt': 'test', 'duration': 5, 'resolution': '480p'}, 'budget_limit': '2'})
+                    'payload': {'prompt': 'test', 'duration': 5, 'resolution': '480p'}})
                 self.assertEqual(rejected.status_code, 409)
                 self.assertEqual(rejected.json()['error'], 'model_retired')
         self.assertEqual(self.requests, [])
@@ -275,33 +282,33 @@ class ExecutionTest(unittest.TestCase):
         self.assertEqual(video_capabilities(None), [])
 
     def test_image_aspect_ratio_forwarding_and_2_3_fallback(self):
-        res_916 = self.submit('task-916', payload={'prompt': 'vertical portrait', 'aspect_ratio': '9:16'}, budget_limit='2')
+        res_916 = self.submit('task-916', payload={'prompt': 'vertical portrait', 'aspect_ratio': '9:16'})
         self.assertEqual(res_916.status_code, 200, res_916.text)
         body_916 = json.loads(self.requests[-1].content)
         self.assertEqual(body_916['generationConfig']['imageConfig'], {'aspectRatio': '9:16'})
 
-        res_23 = self.submit('task-23', payload={'prompt': 'editorial portrait', 'aspect_ratio': '2:3'}, budget_limit='2')
+        res_23 = self.submit('task-23', payload={'prompt': 'editorial portrait', 'aspect_ratio': '2:3'})
         self.assertEqual(res_23.status_code, 200, res_23.text)
         body_23 = json.loads(self.requests[-1].content)
         self.assertEqual(body_23['generationConfig']['imageConfig'], {'aspectRatio': '3:4'})
         self.assertIn('[Vertical Portrait 2:3 / 3:4 Aspect Ratio]', body_23['contents'][0]['parts'][-1]['text'])
 
-        res_2k = self.submit('task-916-2k', payload={'prompt': 'vertical portrait 2k', 'aspect_ratio': '9:16', 'resolution': '2k'}, budget_limit='2')
+        res_2k = self.submit('task-916-2k', payload={'prompt': 'vertical portrait 2k', 'aspect_ratio': '9:16', 'resolution': '2k'})
         self.assertEqual(res_2k.status_code, 200, res_2k.text)
         self.assertEqual(res_2k.json()['settlement']['amount'], '0.0504')
         body_2k = json.loads(self.requests[-1].content)
         self.assertEqual(body_2k['generationConfig']['imageConfig'], {'aspectRatio': '9:16', 'imageSize': '2K'})
 
-        res_4k = self.submit('task-169-4k', payload={'prompt': 'landscape 4k', 'aspect_ratio': '16:9', 'resolution': '4k'}, budget_limit='2')
+        res_4k = self.submit('task-169-4k', payload={'prompt': 'landscape 4k', 'aspect_ratio': '16:9', 'resolution': '4k'})
         self.assertEqual(res_4k.status_code, 200, res_4k.text)
         self.assertEqual(res_4k.json()['settlement']['amount'], '0.1134')
         body_4k = json.loads(self.requests[-1].content)
         self.assertEqual(body_4k['generationConfig']['imageConfig'], {'aspectRatio': '16:9', 'imageSize': '4K'})
 
-        bad_res = self.submit('task-bad-res', payload={'prompt': 'bad res', 'resolution': '8k'}, budget_limit='2')
+        bad_res = self.submit('task-bad-res', payload={'prompt': 'bad res', 'resolution': '8k'})
         self.assertEqual(bad_res.status_code, 400)
 
-        bad = self.submit('task-bad-ar', payload={'prompt': 'bad ar', 'aspect_ratio': 'invalid-ratio'}, budget_limit='2')
+        bad = self.submit('task-bad-ar', payload={'prompt': 'bad ar', 'aspect_ratio': 'invalid-ratio'})
         self.assertEqual(bad.status_code, 400)
 
     def test_image_settlement_scales_by_usage_modality_resolution_and_downgrade(self):
@@ -385,7 +392,7 @@ class ExecutionTest(unittest.TestCase):
                 live_4k = custom_api.post('/v1/calls', headers=self.headers, json={
                     'idempotency_key': 'live-nb3-4k', 'task_id': 'live-nb3-4k',
                     'model_id': 'gemini-nano-banana-3', 'capability': 'image',
-                    'payload': {'prompt': 'test 4k', 'resolution': '4k'}, 'budget_limit': '1',
+                    'payload': {'prompt': 'test 4k', 'resolution': '4k'},
                 }).json()
                 self.assertEqual(live_4k['state'], 'completed')
                 self.assertEqual(live_4k['settlement']['amount'], '0.1165875')
@@ -395,7 +402,7 @@ class ExecutionTest(unittest.TestCase):
                 downgraded = custom_api.post('/v1/calls', headers=self.headers, json={
                     'idempotency_key': 'downgrade-4k', 'task_id': 'downgrade-4k',
                     'model_id': 'gemini-3.1-flash-lite-image', 'capability': 'image',
-                    'payload': {'prompt': 'test downgrade', 'resolution': '4k'}, 'budget_limit': '1',
+                    'payload': {'prompt': 'test downgrade', 'resolution': '4k'},
                 }).json()
                 self.assertEqual(downgraded['state'], 'completed')
                 self.assertEqual(downgraded['settlement']['amount'], '0.0336')

@@ -165,9 +165,8 @@ class Calls:
                 'summary': {'task_count': len(amounts), 'budget': total('budget_amount'),
                             'settlement': total('settlement_amount')}}
 
-    def preview(self, organization, account_id, ceiling):
+    def preview(self, organization, account_id):
         """A read-only observation; the write transaction still rechecks admission."""
-        ceiling = amount(ceiling)
         with self.store.connect() as db:
             db.execute('BEGIN')
             account = Accounts.row(db, organization, account_id) if account_id else db.execute(
@@ -178,38 +177,22 @@ class Calls:
                 raise Conflict('account_disabled')
             if account['authorization_state'] != 'active':
                 raise Conflict('authorization_not_verified')
-            peers = db.execute('SELECT registration_json FROM channel_accounts WHERE organization_id=? AND quota_subject_id=?',
-                               (organization, account['quota_subject_id'])).fetchall()
-            limits = [Decimal(data['budget_limit']) for peer in peers
-                      if (data := json.loads(peer['registration_json'])).get('budget_limit') is not None]
-            charges = db.execute('SELECT reservation_amount,settlement_amount,reservation_unknown FROM channel_calls '
-                                 'WHERE organization_id=? AND quota_subject_id=?',
-                                 (organization, account['quota_subject_id'])).fetchall()
-            if limits and any(row['reservation_unknown'] and row['settlement_amount'] is None for row in charges):
-                raise Conflict('historical_cost_unknown')
-            committed = sum((Decimal(row['settlement_amount']) if row['settlement_amount'] is not None
-                             else Decimal(row['reservation_amount']) for row in charges), Decimal(0))
-            if limits and committed + Decimal(ceiling) > min(limits):
-                raise Conflict('budget_exceeded')
 
-    def reserve(self, organization, caller, operation, task, model, payload, account_id, ceiling, *, media='image', pricing=None):
+    def reserve(self, organization, caller, operation, task, model, payload, account_id, *, media='image', pricing=None):
         if media not in {'image', 'video', 'analysis'}:
             raise ValueError('invalid_operation')
-        # A ceiling is a reservation, never a fabricated preflight estimate or settlement.
-        if ceiling is None:
-            raise Conflict('cost_unknown')
-        ceiling = amount(ceiling)
-        if Decimal(ceiling) <= 0:
-            raise Conflict('cost_unknown')
-        canonical = json.dumps([task, model, payload, account_id, ceiling],
-                               sort_keys=True, separators=(',', ':'), ensure_ascii=False)
-        digest = hashlib.sha256(canonical.encode()).hexdigest()
+        def identity_digest(legacy=()):
+            canonical = json.dumps([task, model, payload, account_id, *legacy],
+                                   sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+            return hashlib.sha256(canonical.encode()).hexdigest()
+
+        digest = identity_digest()
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             previous = db.execute('SELECT * FROM channel_calls WHERE organization_id=? AND caller_id=? AND operation_id=?',
                                   (organization, caller, operation)).fetchone()
             if previous:
-                if previous['digest'] != digest:
+                if previous['digest'] not in (digest, identity_digest((previous['reservation_amount'],))):
                     raise Conflict('idempotency_conflict')
                 return dict(previous), False
             if account_id:
@@ -226,8 +209,6 @@ class Calls:
             # All keys sharing a quota subject share the same locked accounting boundary.
             peers = db.execute('SELECT registration_json FROM channel_accounts WHERE organization_id=? AND quota_subject_id=?',
                                (organization, account['quota_subject_id'])).fetchall()
-            limits = [Decimal(data['budget_limit']) for peer in peers
-                      if (data := json.loads(peer['registration_json'])).get('budget_limit') is not None]
             daily_limits = [data['daily_limit'] for peer in peers
                             if (data := json.loads(peer['registration_json'])).get('daily_limit') is not None]
             if daily_limits:
@@ -236,22 +217,13 @@ class Calls:
                                    (organization, account['quota_subject_id'], datetime.now(UTC).date().isoformat())).fetchone()[0]
                 if count >= min(daily_limits):
                     raise Conflict('daily_limit_reached')
-            charges = db.execute('SELECT reservation_amount,settlement_amount,reservation_unknown FROM channel_calls '
-                                 'WHERE organization_id=? AND quota_subject_id=?',
-                                 (organization, account['quota_subject_id'])).fetchall()
-            if limits and any(row['reservation_unknown'] and row['settlement_amount'] is None for row in charges):
-                raise Conflict('historical_cost_unknown')
-            committed = sum((Decimal(row['settlement_amount']) if row['settlement_amount'] is not None
-                             else Decimal(row['reservation_amount']) for row in charges), Decimal(0))
-            if limits and committed + Decimal(ceiling) > min(limits):
-                raise Conflict('budget_exceeded')
             call_id, timestamp = str(uuid.uuid4()), now()
             db.execute('''INSERT INTO channel_calls
                 (id,organization_id,caller_id,operation_id,digest,task_id,account_id,credential_version,
                  quota_subject_id,model_id,state,reservation_amount,created_at,updated_at,api_url,proxy_json,media)
                 VALUES (?,?,?,?,?,?,?,?,?,?,'acceptance_unknown',?,?,?,?,?,?)''',
                 (call_id, organization, caller, operation, digest, task, account['id'],
-                 account['credential_version'], account['quota_subject_id'], model, ceiling, timestamp, timestamp,
+                 account['credential_version'], account['quota_subject_id'], model, '0', timestamp, timestamp,
                  account['api_url'], account['proxy_json'], media))
             if pricing is not None:
                 db.execute('UPDATE channel_calls SET pricing_json=? WHERE id=?',

@@ -1,14 +1,12 @@
 """Explicit Omni interactions with durable identity and bounded, recoverable results."""
 import base64
 from contextlib import nullcontext
-from decimal import Decimal
 import json
 import re
 from urllib.parse import quote, urlsplit
 
 import httpx
 
-from .calls import amount
 from .profile import origin
 from .proxy import ProxyUnavailable
 from .store import Conflict
@@ -97,22 +95,28 @@ class OmniExecution:
             raise ProxyUnavailable()
         return nullcontext(self.parent.client)
 
-    def preflight(self, organization, value, account, ceiling):
-        pricing = estimate(value)
+    @staticmethod
+    def quote(value):
+        try:
+            return estimate(value)
+        except Conflict as exc:
+            if str(exc) not in {"price_table_expired", "price_unknown"}:
+                raise
+            return {"amount": None, "unit": "USD", "source": "unknown",
+                    "reason_code": str(exc), "complete": False}
+
+    def preflight(self, organization, value, account):
+        pricing = self.quote(value)
         reason = None
         try:
-            if ceiling is None or Decimal(amount(ceiling)) <= 0:
-                raise Conflict('cost_unknown')
-            if Decimal(ceiling) < Decimal(pricing['known_amount']):
-                raise Conflict('budget_exceeded')
-            self.calls.preview(organization, account, ceiling)
+            self.calls.preview(organization, account)
         except Conflict as exc:
             reason = str(exc)
         return {'schema_version': 1, 'channel_id': 'google', 'model_id': OMNI_MODEL,
                 'can_submit': reason is None, 'blocked_reason': reason, 'quote': pricing,
                 'parameters': {key: value[key] for key in ('mode', 'duration', 'resolution', 'aspect_ratio')}}
 
-    def submit(self, organization, caller, operation, task, value, account, ceiling, *, model_id=OMNI_MODEL):
+    def submit(self, organization, caller, operation, task, value, account, *, model_id=OMNI_MODEL):
         # Idempotency remains valid when a price table expires after the original request.
         try:
             previous = self.calls.by_operation(organization, caller, operation)
@@ -120,13 +124,11 @@ class OmniExecution:
             previous = None
         if previous is not None:
             row, _ = self.calls.reserve(organization, caller, operation, task, model_id, value,
-                                        account, ceiling, media='video')
+                                        account, media='video')
             return self.calls.project(row)
-        pricing = estimate(value)
-        if ceiling is None or Decimal(amount(ceiling)) < Decimal(pricing['known_amount']):
-            raise Conflict('budget_exceeded' if ceiling is not None else 'cost_unknown')
+        pricing = self.quote(value)
         row, fresh = self.calls.reserve(organization, caller, operation, task, model_id, value,
-                                        account, ceiling, media='video', pricing=pricing)
+                                        account, media='video', pricing=pricing)
         if not fresh:
             return self.calls.project(row)
         data = [{'type': 'text', 'text': value['prompt']}]

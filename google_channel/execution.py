@@ -267,16 +267,16 @@ class Execution:
         self.analysis = Analysis(calls, client, transport)
         self.omni = OmniExecution(self)
 
-    def submit(self, organization, caller, operation, task, model, value, account, ceiling, *, capability='image'):
+    def submit(self, organization, caller, operation, task, model, value, account, *, capability='image'):
         if capability == 'analysis':
-            return self.analysis.submit(organization, caller, operation, task, model, value, account, ceiling)
+            return self.analysis.submit(organization, caller, operation, task, model, value, account)
         if capability == 'video':
-            return self.submit_video(organization, caller, operation, task, model, value, account, ceiling)
+            return self.submit_video(organization, caller, operation, task, model, value, account)
         if model not in IMAGE_MODELS:
             raise ValueError('capability_not_supported')
         model = IMAGE_MODEL_ALIASES.get(model, model)
         value = payload(value)
-        row, fresh = self.calls.reserve(organization, caller, operation, task, model, value, account, ceiling, media='image')
+        row, fresh = self.calls.reserve(organization, caller, operation, task, model, value, account, media='image')
         if not fresh:
             return self.calls.project(row)
         # The persisted route and key version are used, not the account's latest configuration.
@@ -410,7 +410,7 @@ class Execution:
                 pass
         return self.calls.project(self.calls.get(organization, row['id'], caller))
 
-    def submit_video(self, organization, caller, operation, task, model, value, account, ceiling):
+    def submit_video(self, organization, caller, operation, task, model, value, account):
         if model not in VIDEO_MODELS:
             raise ValueError('capability_not_supported')
         if model in OMNI_MODELS:
@@ -419,7 +419,7 @@ class Execution:
                     self.calls.by_operation(organization, caller, operation)
                 except KeyError:
                     raise Conflict('model_retired') from None
-            return self.omni.submit(organization, caller, operation, task, omni_payload(value, image), account, ceiling, model_id=model)
+            return self.omni.submit(organization, caller, operation, task, omni_payload(value, image), account, model_id=model)
         if model in RETIRED_VIDEO_MODELS:
             # Existing intent is recoverable even after a provider model closes.
             # New intent must never reserve money or call a retired model.
@@ -429,10 +429,10 @@ class Execution:
                 raise Conflict('model_retired') from None
             legacy_value = video_payload(value)
             row, _ = self.calls.reserve(organization, caller, operation, task, model,
-                                        legacy_value, account, ceiling, media='video')
+                                        legacy_value, account, media='video')
             return self.calls.project(row)
         value = video_payload(value)
-        row, fresh = self.calls.reserve(organization, caller, operation, task, model, value, account, ceiling, media='video')
+        row, fresh = self.calls.reserve(organization, caller, operation, task, model, value, account, media='video')
         if not fresh:
             return self.calls.project(row)
         try:

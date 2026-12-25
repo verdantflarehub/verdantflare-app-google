@@ -235,11 +235,11 @@ class Analysis:
                        updated_at=?,finished_at=?,revision=revision+1 WHERE id=?''',
                        ('failed' if reason else 'completed', provider_id, reason, stamp, stamp, call_id))
 
-    def submit(self, organization, caller, operation, task, model, value, account, ceiling):
+    def submit(self, organization, caller, operation, task, model, value, account):
         if model not in MODELS:
             raise ValueError('capability_not_supported')
         value, raw = payload(value)
-        row, fresh = self.calls.reserve(organization, caller, operation, task, model, value, account, ceiling, media='analysis')
+        row, fresh = self.calls.reserve(organization, caller, operation, task, model, value, account, media='analysis')
         if not fresh:
             self.cleanup(organization, caller, row['id'])
             return self.calls.project(row)

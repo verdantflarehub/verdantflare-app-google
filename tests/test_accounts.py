@@ -136,7 +136,7 @@ class GoogleAccountTest(unittest.TestCase):
         self.assertEqual(empty.json()['items'], [])
         self.assertEqual(empty.json()['summary']['task_count'], 0)
         self.google.accounts.checked('org', 'admin', account['account_id'], account['revision'], 'active')
-        row, _ = self.google.calls.reserve('org', 'image-mcp', 'operation', 'task', 'image-model', {}, None, '1')
+        row, _ = self.google.calls.reserve('org', 'image-mcp', 'operation', 'task', 'image-model', {}, None)
         result = self.client.post('/v1/calls/search', headers=self.headers, json={'media': 'image'})
         self.assertEqual(result.json()['items'][0]['call_id'], row['id'])
         self.assertEqual(result.json()['items'][0]['media'], 'image')
@@ -148,7 +148,7 @@ class GoogleAccountTest(unittest.TestCase):
     def test_activity_is_authenticated_installation_scope_without_account_details(self):
         account = self.create()
         self.google.accounts.checked('org', 'admin', account['account_id'], account['revision'], 'active')
-        self.google.calls.reserve('org', 'image-mcp', 'activity', 'task', 'model', {}, None, '1')
+        self.google.calls.reserve('org', 'image-mcp', 'activity', 'task', 'model', {}, None)
         self.assertEqual(self.client.get('/v1/activity').status_code, 401)
         result = self.client.get('/v1/activity', headers={'Authorization': self.headers['Authorization']})
         self.assertEqual(result.json(), {'schema_version': 1, 'scope': 'installation',
@@ -182,7 +182,7 @@ class GoogleAccountTest(unittest.TestCase):
     def test_existing_call_pins_connection_and_original_key(self):
         account = self.create()
         account = self.google.accounts.checked('org', 'admin', account['account_id'], account['revision'], 'active')
-        row, _ = self.google.calls.reserve('org', 'image-mcp', 'before', 'task', 'image-model', {}, None, '1')
+        row, _ = self.google.calls.reserve('org', 'image-mcp', 'before', 'task', 'image-model', {}, None)
         candidate = 'https://approved-gateway.example'
         with patch.dict('os.environ', {'GOOGLE_ALLOWED_API_ORIGINS': candidate}):
             result = self.client.put('/v1/accounts/' + account['account_id'] + '/credential', headers=self.headers,

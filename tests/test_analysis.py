@@ -35,7 +35,7 @@ class AnalysisTest(unittest.TestCase):
         self.google = Google(Store(str(self.path), self.key), self.client)
         account = self.google.accounts.create('org', 'user', 'create', {'api_url': DEFAULT_ORIGIN,
             'api_key': 'synthetic-provider-key', 'proxy': {'mode': 'direct'}, 'default': True,
-            'registration': {'budget_limit': '10'}})
+            'registration': {}})
         self.google.accounts.checked('org', 'user', account['account_id'], 1, 'active')
         self.api = TestClient(create_execution(self.google, 'e' * 40, analysis_token='a' * 40, analysis_enabled=True, analysis_catalog=CATALOG))
         self.headers = {'Authorization': 'Bearer ' + 'a' * 40, 'X-Organization-Id': 'org', 'X-Caller-Id': 'world-analysis'}
@@ -93,7 +93,7 @@ class AnalysisTest(unittest.TestCase):
                      'media': {'mime_type': 'video/mp4', 'data': base64.b64encode(VIDEO).decode(),
                                'sha256': hashlib.sha256(VIDEO).hexdigest()}}
         request = {'idempotency_key': operation, 'task_id': operation, 'model_id': MODEL,
-                   'capability': 'analysis', 'payload': value, 'budget_limit': '6', **updates}
+                   'capability': 'analysis', 'payload': value, **updates}
         return self.api.post('/v1/calls', headers=self.headers, json=request)
 
     def result(self, row):
@@ -129,11 +129,12 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(row['state'], 'acceptance_unknown')
         self.assertIsNone(row['accepted'])
         self.assertEqual(self.submit().json(), row)
-        self.assertEqual(self.submit('new-task').json()['error'], 'budget_exceeded')
         self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.submit('new-task').json()['state'], 'acceptance_unknown')
+        self.assertEqual(len(self.requests), 2)
         reopened = Google(Store(str(self.path), self.key), self.client)
         self.assertEqual(reopened.execution.refresh('org', 'world-analysis', row['call_id']), row)
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.requests), 2)
 
     def test_resumable_chunks_keep_offset_bytes_and_finalize_once(self):
         self.granularity = '24'
@@ -179,12 +180,12 @@ class AnalysisTest(unittest.TestCase):
         for mode in ('truncated', 'invalid_json', 'nan', 'duplicate', 'blocked'):
             with self.subTest(mode=mode):
                 self.mode = mode
-                row = self.submit(mode, budget_limit='1').json()
+                row = self.submit(mode).json()
                 self.assertEqual(row['state'], 'failed', row)
                 self.assertTrue(row['accepted'])
                 self.assertEqual(self.result(row).status_code, 200)
                 count = len(self.requests)
-                self.assertEqual(self.submit(mode, budget_limit='1').json(), row)
+                self.assertEqual(self.submit(mode).json(), row)
                 self.assertEqual(len(self.requests), count)
 
     def test_malformed_success_is_unknown(self):

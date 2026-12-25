@@ -298,6 +298,19 @@ def create_app(service=None, token=None):
         Route('/v1/accounts/{account_id:uuid}/credential', manage, methods=['PUT'])])
 
 
+def obsolete_limit(value):
+    if not isinstance(value, dict):
+        raise ValueError("invalid_request")
+    for part in (value, value.get("payload")):
+        if isinstance(part, dict):
+            for key in ("budget_limit", "budget_unit", "price_ceiling", "budget_per_call",
+                        "total_budget", "points", "platform_points"):
+                if key in part:
+                    return response({"error": "unsupported_parameter", "field": key, "accepted": False,
+                                     "message": "Update the client before submitting.",
+                                     "state": "rejected", "schema_version": 1}, 422)
+
+
 def create_execution(service, token, *, analysis_token='', analysis_enabled=False, analysis_catalog=(), image_catalog=None,
                      video_catalog=()):
     if (analysis_enabled and not analysis_token) or (analysis_token and
@@ -345,11 +358,29 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
             org = request.headers.get('x-organization-id', '')
             if not IDENTITY.fullmatch(org):
                 raise APIError('forbidden', 403)
+            if request.url.path == '/v1/budget':
+                value = await body(request, 4096)
+                if set(value) - {'model_id', 'capability', 'count', 'resolution', 'reference_count'}:
+                    raise APIError('unsupported_parameter', 422)
+                count = value.get('count', 1)
+                if type(count) is not int or not 1 <= count <= 12:
+                    raise APIError('invalid_request', 400)
+                if caller == 'image-mcp':
+                    models, capability = IMAGE_MODELS, 'image'
+                elif caller == 'world-analysis' and analysis_enabled:
+                    models, capability = available, 'analysis'
+                else:
+                    raise APIError('forbidden', 403)
+                if value.get('model_id') not in models or value.get('capability') != capability:
+                    raise APIError('capability_not_supported', 400)
+                return response({'unit': 'USD', 'amount': None, 'reason': 'rate_unknown', 'count': count})
             if request.url.path == '/v1/video-preflight':
                 if caller != 'video-mcp':
                     raise APIError('forbidden', 403)
                 value = await body(request, 64 * 1024 * 1024)
-                if (not isinstance(value, dict) or set(value) - {'model_id', 'payload', 'account_id', 'budget_limit'}
+                if rejection := obsolete_limit(value):
+                    return rejection
+                if (not isinstance(value, dict) or set(value) - {'model_id', 'payload', 'account_id'}
                         or not isinstance(value.get('model_id'), str) or not 1 <= len(value['model_id']) <= 200
                         or not isinstance(value.get('payload'), dict)):
                     raise ValueError('invalid_request')
@@ -358,7 +389,7 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
                     if account is not None:
                         account = str(uuid.UUID(account))
                     result = await run_in_threadpool(service.execution.omni.preflight, org,
-                        omni_payload(value['payload'], image), account, value.get('budget_limit'))
+                        omni_payload(value['payload'], image), account)
                 else:
                     result = video_preflight(value['model_id'])
                 if not service.accepting:
@@ -392,7 +423,9 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
                     return response({'error': 'channel_unavailable', 'schema_version': 1,
                                      'accepted': False, 'state': 'rejected'}, 503)
                 value = await body(request, (68 if caller == 'world-analysis' else 64) * 1024 * 1024)
-                if set(value) - {'idempotency_key', 'task_id', 'model_id', 'capability', 'payload', 'account_id', 'budget_limit'}:
+                if rejection := obsolete_limit(value):
+                    return rejection
+                if set(value) - {'idempotency_key', 'task_id', 'model_id', 'capability', 'payload', 'account_id'}:
                     raise ValueError('invalid_request')
                 capability = value.get('capability')
                 if capability != {'image-mcp': 'image', 'video-mcp': 'video', 'world-analysis': 'analysis'}[caller]:
@@ -412,7 +445,7 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
                     account = str(uuid.UUID(account))
                 return response(await run_in_threadpool(service.execution.submit, org, caller,
                     value['idempotency_key'], value['task_id'], value.get('model_id'), value.get('payload'),
-                    account, value.get('budget_limit'), capability=capability))
+                    account, capability=capability))
             if 'operation_id' in request.path_params:
                 return response(service.calls.by_operation(org, caller, request.path_params['operation_id']))
             call_id = str(request.path_params['call_id'])
@@ -433,7 +466,8 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
             return response({'error': 'call_not_found'}, 404)
         except (ValueError, TypeError, AttributeError):
             return response({'error': 'invalid_request'}, 400)
-    return Starlette(routes=[Route('/v1/capabilities', execute), Route('/v1/analysis/capabilities', execute),
+    return Starlette(routes=[Route('/v1/budget', execute, methods=['POST']),
+                             Route('/v1/capabilities', execute), Route('/v1/analysis/capabilities', execute),
         Route('/v1/video-preflight', execute, methods=['POST']),
         Route('/v1/calls', execute, methods=['POST']),
         Route('/v1/calls/cleanup-unknown', execute, methods=['POST']),

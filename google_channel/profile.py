@@ -42,13 +42,13 @@ def amount(value):
 def registration(value):
     if not isinstance(value, dict) or set(value) - {
         'google_project_id', 'billing', 'tier', 'balance', 'grant_balance', 'grant_expiry',
-        'grant_note', 'postpaid_used', 'budget_limit', 'observed_at', 'note'
+        'grant_note', 'postpaid_used', 'observed_at', 'note'
     }:
         raise ValueError('invalid_registration')
     result = dict(value)
     if result.get('billing') not in {None, 'prepaid', 'postpaid'}:
         raise ValueError('invalid_billing')
-    for field in ('balance', 'grant_balance', 'postpaid_used', 'budget_limit'):
+    for field in ('balance', 'grant_balance', 'postpaid_used'):
         if result.get(field) is not None:
             result[field] = amount(result[field])
     for field in ('google_project_id', 'tier', 'grant_note', 'note'):

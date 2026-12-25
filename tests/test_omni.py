@@ -112,7 +112,7 @@ class OmniTest(unittest.TestCase):
         self.google = Google(Store(str(Path(self.temp.name) / 'state.sqlite3'), Fernet.generate_key().decode()), self.client)
         created = self.google.accounts.create('org', 'admin', 'create', {'api_url': DEFAULT_ORIGIN,
             'api_key': 'synthetic-google-key-long-enough', 'proxy': {'mode': 'direct'}, 'default': True,
-            'registration': {'budget_limit': '10'}})
+            'registration': {}})
         self.google.accounts.checked('org', 'admin', created['account_id'], 1, 'active')
         self.api = TestClient(create_execution(self.google, 'e' * 40, video_catalog=CATALOG))
         self.addCleanup(self.api.close)
@@ -124,7 +124,7 @@ class OmniTest(unittest.TestCase):
     def submit(self, operation='omni-task', **changes):
         return self.api.post('/v1/calls', headers=self.headers, json={
             'idempotency_key': operation, 'task_id': operation, 'model_id': OMNI_MODEL, 'capability': 'video',
-            'payload': {'prompt': 'test', 'duration_seconds': 4}, 'budget_limit': '2', **changes})
+            'payload': {'prompt': 'test', 'duration_seconds': 4}, **changes})
 
     def poll(self, call):
         return self.api.get('/v1/calls/' + call['call_id'], headers=self.headers).json()
@@ -180,13 +180,14 @@ class OmniTest(unittest.TestCase):
 
     def test_unknown_acceptance_keeps_reservation_and_never_resubmits(self):
         self.mode = 'timeout'
-        call = self.submit(budget_limit='6').json()
+        call = self.submit().json()
         self.assertIsNone(call['accepted'])
         self.assertEqual(call['state'], 'acceptance_unknown')
         self.assertEqual(call['error']['code'], 'google_transport_error')
-        self.assertEqual(self.submit(budget_limit='6').json(), call)
-        self.assertEqual(self.submit('next', budget_limit='6').json()['error'], 'budget_exceeded')
+        self.assertEqual(self.submit().json(), call)
         self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.submit('next').json()['state'], 'acceptance_unknown')
+        self.assertEqual(len(self.requests), 2)
 
     def test_read_failure_preserves_original_identity_and_clears_when_recovered(self):
         call = self.submit().json()
@@ -204,25 +205,32 @@ class OmniTest(unittest.TestCase):
 
     def test_explicit_errors_preserve_safe_provider_reason_and_release_rejected_reserve(self):
         self.mode = 'reject'
-        call = self.submit(budget_limit='6').json()
+        call = self.submit().json()
         self.assertFalse(call['accepted'])
         self.assertEqual(call['error']['code'], 'google_invalid_argument')
         self.assertIn('duration is invalid', call['error']['message'])
         self.assertNotIn('synthetic-secret', call['error']['message'])
         self.assertNotIn('unsafe.example', call['error']['message'])
         self.mode = 'empty_reject'
-        empty = self.submit('next', budget_limit='6').json()
+        empty = self.submit('next').json()
         self.assertFalse(empty['accepted'])
         self.assertEqual(empty['error']['code'], 'google_http_429')
         self.mode = 'failed'
-        failed = self.poll(self.submit('third', budget_limit='6').json())
+        failed = self.poll(self.submit('third').json())
         self.assertEqual(failed['state'], 'failed')
         self.assertTrue(failed['accepted'])
         self.assertEqual(failed['error']['message'], 'Video quota exceeded.')
         self.assertIsNone(failed['settlement']['amount'])
 
+    def test_expired_price_is_unknown_without_blocking_submission(self):
+        with patch("google_channel.omni.estimate", side_effect=Conflict("price_table_expired")):
+            response = self.submit().json()
+            self.assertIsNone(response["pricing"]["amount"])
+            self.assertEqual(response["pricing"]["reason_code"], "price_table_expired")
+            self.assertEqual(len(self.requests), 1)
+
     def test_preflight_is_read_only_and_checks_real_admission(self):
-        request = {'model_id': OMNI_MODEL, 'payload': {'prompt': 'test', 'duration_seconds': 4}, 'budget_limit': '2'}
+        request = {'model_id': OMNI_MODEL, 'payload': {'prompt': 'test', 'duration_seconds': 4}}
         for _ in range(2):
             result = self.api.post('/v1/video-preflight', headers=self.headers, json=request).json()
             self.assertTrue(result['can_submit'])
@@ -230,7 +238,7 @@ class OmniTest(unittest.TestCase):
         self.assertEqual(self.google.calls.list('org')['total'], 0)
         self.assertEqual(self.requests, [])
         missing = self.api.post('/v1/video-preflight', headers=self.headers, json={**request, 'budget_limit': None}).json()
-        self.assertEqual(missing['blocked_reason'], 'cost_unknown')
+        self.assertEqual(missing['error'], 'unsupported_parameter')
         self.google.accepting = False
         draining = self.api.post('/v1/video-preflight', headers=self.headers, json=request).json()
         self.assertFalse(draining['can_submit'])
@@ -241,7 +249,7 @@ class OmniTest(unittest.TestCase):
         with TestClient(create_execution(self.google, 'e' * 40, video_catalog=[])) as empty:
             self.assertEqual(empty.get('/v1/capabilities', headers=self.headers).json()['models'], [])
             new = empty.post('/v1/calls', headers=self.headers, json={'idempotency_key': 'new', 'task_id': 'new',
-                'model_id': OMNI_MODEL, 'capability': 'video', 'payload': {'prompt': 'test', 'duration_seconds': 4}, 'budget_limit': '2'})
+                'model_id': OMNI_MODEL, 'capability': 'video', 'payload': {'prompt': 'test', 'duration_seconds': 4}})
             self.assertEqual(new.json()['error'], 'capability_not_supported')
             self.assertEqual(empty.get('/v1/calls/' + first['call_id'], headers=self.headers).json()['state'], 'completed')
         self.assertEqual(sum(r.method == 'POST' for r in self.requests), 1)

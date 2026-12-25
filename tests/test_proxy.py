@@ -90,7 +90,7 @@ class GoogleProxyTest(unittest.TestCase):
         self.api = TestClient(create_app(self.google, 'm' * 40))
         self.headers = {'Authorization': 'Bearer ' + 'm' * 40, 'X-Organization-Id': ORG, 'X-User-Id': 'admin'}
         self.value = {'api_url': DEFAULT_ORIGIN, 'api_key': 'synthetic-google-key-long-enough',
-                      'proxy': REF, 'default': True, 'registration': {'budget_limit': '10'}}
+                      'proxy': REF, 'default': True, 'registration': {}}
         self.account = self.google.accounts.create(ORG, 'admin', 'create', self.value,
             validate_proxy=lambda value: self.google.validate_proxy(ORG, value))
         self.account = self.google.accounts.checked(ORG, 'admin', self.account['account_id'], 1, 'active')
@@ -116,7 +116,7 @@ class GoogleProxyTest(unittest.TestCase):
 
     def submit(self, operation='task'):
         return self.google.execution.submit(ORG, 'image-mcp', operation, operation,
-            MODEL, {'prompt': 'synthetic test'}, self.account['account_id'], '6')
+            MODEL, {'prompt': 'synthetic test'}, self.account['account_id'])
 
     def test_unavailable_proxy_releases_budget_without_direct_fallback(self):
         self.network.fail = True
@@ -129,9 +129,8 @@ class GoogleProxyTest(unittest.TestCase):
             first = self.submit('next')
             self.assertEqual(first['state'], 'acceptance_unknown')
             self.assertEqual(self.submit('next'), first)
-            with self.assertRaisesRegex(Conflict, 'budget_exceeded'):
-                self.submit('third')
-        self.assertEqual(len(self.sent), 1)
+            self.assertEqual(self.submit('third')['state'], 'acceptance_unknown')
+        self.assertEqual(len(self.sent), 2)
         self.assertEqual(self.direct, [])
 
     def test_create_replay_does_not_depend_on_current_proxy_availability(self):
