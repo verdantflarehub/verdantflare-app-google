@@ -229,12 +229,13 @@ class OmniTest(unittest.TestCase):
             self.assertEqual(response["pricing"]["reason_code"], "price_table_expired")
             self.assertEqual(len(self.requests), 1)
 
-    def test_preflight_is_read_only_and_checks_real_admission(self):
+    @patch("google_channel.omni.estimate", side_effect=AssertionError("preflight cannot price"))
+    def test_preflight_is_read_only_and_checks_real_admission(self, estimate_spy):
         request = {'model_id': OMNI_MODEL, 'payload': {'prompt': 'test', 'duration_seconds': 4}}
         for _ in range(2):
             result = self.api.post('/v1/video-preflight', headers=self.headers, json=request).json()
             self.assertTrue(result['can_submit'])
-            self.assertEqual(result['quote']['known_amount'], '0.278016')
+            self.assertNotIn('quote', result)
         self.assertEqual(self.google.calls.list('org')['total'], 0)
         self.assertEqual(self.requests, [])
         missing = self.api.post('/v1/video-preflight', headers=self.headers, json={**request, 'budget_limit': None}).json()
@@ -243,6 +244,8 @@ class OmniTest(unittest.TestCase):
         draining = self.api.post('/v1/video-preflight', headers=self.headers, json=request).json()
         self.assertFalse(draining['can_submit'])
         self.assertEqual(draining['blocked_reason'], 'channel_unavailable')
+        self.assertNotIn('quote', draining)
+        estimate_spy.assert_not_called()
 
     def test_catalog_controls_new_admission_but_original_call_can_recover(self):
         first = self.submit().json()

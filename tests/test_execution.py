@@ -259,7 +259,7 @@ class ExecutionTest(unittest.TestCase):
                 self.assertEqual(quote.status_code, 200)
                 self.assertFalse(quote.json()['can_submit'])
                 self.assertEqual(quote.json()['blocked_reason'], 'model_retired')
-                self.assertIsNone(quote.json()['quote']['amount'])
+                self.assertNotIn('quote', quote.json())
                 self.assertEqual(quote.json()['model_status']['retired_on'], '2026-10-22')
                 rejected = self.api.post('/v1/calls', headers=video_headers, json={
                     'idempotency_key': model, 'task_id': model, 'model_id': model, 'capability': 'video',

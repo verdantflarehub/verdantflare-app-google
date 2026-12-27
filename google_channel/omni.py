@@ -106,14 +106,13 @@ class OmniExecution:
                     "reason_code": str(exc), "complete": False}
 
     def preflight(self, organization, value, account):
-        pricing = self.quote(value)
         reason = None
         try:
             self.calls.preview(organization, account)
         except Conflict as exc:
             reason = str(exc)
         return {'schema_version': 1, 'channel_id': 'google', 'model_id': OMNI_MODEL,
-                'can_submit': reason is None, 'blocked_reason': reason, 'quote': pricing,
+                'can_submit': reason is None, 'blocked_reason': reason,
                 'parameters': {key: value[key] for key in ('mode', 'duration', 'resolution', 'aspect_ratio')}}
 
     def submit(self, organization, caller, operation, task, value, account, *, model_id=OMNI_MODEL):

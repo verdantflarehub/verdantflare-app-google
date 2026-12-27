@@ -39,7 +39,6 @@ def video_preflight(model_id):
         'model_id': model_id,
         'can_submit': False,
         'blocked_reason': 'model_retired' if retired else 'capability_not_supported',
-        'quote': {'amount': None, 'unit': 'USD', 'source': 'unknown'},
         'model_status': {
             'state': 'retired' if retired else 'unsupported',
             'retired_on': RETIREMENT_DATE if retired else None,
