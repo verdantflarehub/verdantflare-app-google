@@ -144,6 +144,15 @@ class ExecutionTest(unittest.TestCase):
         self.assertTrue(block_res['accepted'])
         self.assertEqual(block_res['reason_code'], 'prohibited_content')
 
+    def test_quote_controls_rejected_before_submission(self):
+        for field in ('budget', 'quote_id', 'approval', 'approved', 'approval_id', 'budget_approved'):
+            for extra in ({field: None}, {'payload': {field: None}}):
+                reply = self.submit(**extra)
+                self.assertEqual(reply.status_code, 422)
+                self.assertEqual(reply.json()['error'], 'unsupported_parameter')
+                self.assertEqual(reply.json()['field'], field)
+                self.assertFalse(reply.json()['accepted'])
+
     def test_validation_rejects_external_refs_unbudgeted_and_other_media(self):
         for change in ({'budget_limit': None}, {'capability': 'video'}, {'model_id': 'not-supported'},
                        {'model_id': 'imagen-4-ultra'},
