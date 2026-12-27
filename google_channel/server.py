@@ -17,6 +17,7 @@ import uvicorn
 
 from . import __version__
 from .accounts import Accounts
+from .budget import budget as channel_budget
 from .profile import origin
 from .store import Store, Conflict
 from .calls import Calls
@@ -361,6 +362,15 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
                 raise APIError('forbidden', 403)
             if request.url.path == '/v1/budget':
                 value = await body(request, 4096)
+                if 'action' in value:
+                    entries = {'image-mcp': resolved_image_catalog, 'video-mcp': resolved_video_catalog,
+                               'world-analysis': analysis_catalog}[caller]
+                    if caller == 'world-analysis' and not analysis_enabled:
+                        return JSONResponse({'error': {'code': 'forbidden'}}, status_code=403,
+                                            headers={'Cache-Control': 'no-store'})
+                    result, status = channel_budget(value, caller, entries, service.accepting)
+                    return JSONResponse(result, status_code=status, headers={'Cache-Control': 'no-store'})
+                # Legacy Image and World callers migrate separately.
                 if set(value) - {'model_id', 'capability', 'count', 'resolution', 'reference_count'}:
                     raise APIError('unsupported_parameter', 422)
                 count = value.get('count', 1)
