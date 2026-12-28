@@ -29,6 +29,20 @@ class BudgetTest(TestCase):
         self.assertEqual(r.headers['Cache-Control'], 'no-store')
         return r.json()
 
+    def test_budget_requires_unambiguous_identity(self):
+        for caller, operation in [('image-mcp', 'image.generate'), ('video-mcp', 'video.generate'),
+                                  ('world-analysis', 'world.analyze')]:
+            headers = [('Authorization', 'Bearer ' + ('a' if caller == 'world-analysis' else 'e') * 40),
+                       ('X-Organization-Id', 'org'), ('X-Caller-Id', caller)]
+            for extra in [('x-organization-id', 'other'), ('x-caller-id', 'other'), headers[-1]]:
+                for action in ('list', 'quote'):
+                    with self.subTest(caller=caller, action=action, header=extra[0]):
+                        r = self.api.post('/v1/budget', headers=headers + [extra],
+                                          json=dict(action=action, operation=operation))
+                        self.assertEqual(r.status_code, 403)
+                        self.assertEqual(r.json(), {'error': 'forbidden', 'code': 'FORBIDDEN'})
+                        self.assertEqual(r.headers['Cache-Control'], 'no-store')
+
     def test_catalog_scope(self):
         for caller, op, expected in [
                 ('image-mcp', 'image.generate', 'gemini-nano-banana-3'),

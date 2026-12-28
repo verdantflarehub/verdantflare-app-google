@@ -361,6 +361,9 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
             if not IDENTITY.fullmatch(org):
                 raise APIError('forbidden', 403)
             if request.url.path == '/v1/budget':
+                if (len(request.headers.getlist('x-caller-id')) != 1
+                        or len(request.headers.getlist('x-organization-id')) != 1):
+                    raise APIError('forbidden', 403)
                 value = await body(request, 4096)
                 if 'action' in value:
                     entries = {'image-mcp': resolved_image_catalog, 'video-mcp': resolved_video_catalog,
