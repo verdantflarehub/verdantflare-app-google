@@ -384,7 +384,8 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
                     return JSONResponse({'error': {'code': 'forbidden'}}, status_code=403,
                                         headers={'Cache-Control': 'no-store'})
                 result, status = channel_budget(value, caller, entries, service.accepting)
-                access.record(caller, dedicated, status)
+                if access is not None:
+                    access.record(caller, dedicated, status)
                 return JSONResponse(result, status_code=status, headers={'Cache-Control': 'no-store'})
             if request.url.path == '/v1/video-preflight':
                 if caller != 'video-mcp':

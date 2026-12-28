@@ -21,6 +21,23 @@ class BudgetTest(TestCase):
                               dict(model_id='gemini-2.5-pro', execution_state='disabled')]))
         self.addCleanup(self.api.close)
 
+    def test_analysis_only_listener_lists_and_quotes_without_media_tokens(self):
+        model = 'gemini-3-flash-preview'
+        with TestClient(create_execution(
+                self.service, '', analysis_token='a' * 40, analysis_enabled=True,
+                analysis_catalog=[dict(model_id=model, execution_state='enabled')])) as api:
+            headers = {'Authorization': 'Bearer ' + 'a' * 40, 'X-Organization-Id': 'org',
+                       'X-Caller-Id': 'world-analysis'}
+            query = dict(action='list', operation='world.analyze')
+            result = api.post('/v1/budget', headers=headers, json=query)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual([m['model_id'] for m in result.json()['models']], [model])
+            quote = dict(query, action='quote', model_id=model, count=3, spec={})
+            result = api.post('/v1/budget', headers=headers, json=quote)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()['reason'], 'rate_unknown')
+            self.assertIsNone(result.json()['amount'])
+
     def post(self, caller, data, status=200):
         headers = {'Authorization': 'Bearer ' + ('a' if caller == 'world-analysis' else 'e') * 40,
                    'X-Organization-Id': 'org', 'X-Caller-Id': caller}
