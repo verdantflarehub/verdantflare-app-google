@@ -112,9 +112,27 @@ class ExecutionTest(unittest.TestCase):
     def test_image_budget_is_read_only(self):
         spec = dict(capability="image", model_id=MODEL, count=2, reference_count=1, resolution="2k")
         response = self.api.post("/v1/budget", headers=self.headers, json=spec)
-        self.assertEqual(response.json(), dict(count=2, amount=None, unit="USD", reason="rate_unknown"))
+        self.assertEqual(response.status_code, 400)
         self.assertEqual(self.google.calls.list("org")["total"], 0)
         self.assertEqual(self.requests, [])
+
+    def test_budget_pair_retires_shared_identity(self):
+        from google_channel.quote_access import QuoteAccess
+        env = {'GOOGLE_IMAGE_BUDGET_TOKEN': 'i' * 40, 'GOOGLE_VIDEO_BUDGET_TOKEN': 'v' * 40}
+        self.assertEqual(QuoteAccess(env, 'GOOGLE').shared, 'false')
+        from unittest.mock import patch
+        with patch.dict('os.environ', env, clear=True), TestClient(create_execution(self.google, 'e' * 40)) as api:
+            for domain, token in [('image', 'i'), ('video', 'v')]:
+                headers = self.headers | {'X-Caller-Id': domain + '-mcp'}
+                query = dict(action='list', operation=domain + '.generate')
+                self.assertEqual(api.post('/v1/budget', headers=headers, json=query).status_code, 403)
+                headers['Authorization'] = 'Bearer ' + token * 40
+                self.assertEqual(api.post('/v1/budget', headers=headers, json=query).status_code, 200)
+                headers['X-Caller-Id'] = 'video-mcp' if domain == 'image' else 'image-mcp'
+                self.assertEqual(api.post('/v1/budget', headers=headers, json=query).status_code, 403)
+        self.assertEqual(QuoteAccess({}, 'GOOGLE').shared, 'true')
+        with self.assertRaises(ValueError):
+            QuoteAccess({'GOOGLE_IMAGE_BUDGET_TOKEN': 'i' * 40}, 'GOOGLE')
 
     def test_explicit_rejection_releases_reservation(self):
         self.mode = 'reject'

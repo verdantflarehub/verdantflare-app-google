@@ -378,33 +378,14 @@ def create_execution(service, token, *, analysis_token='', analysis_enabled=Fals
                 if dedicated and 'action' not in value:
                     access.record(caller, True, 403)
                     raise APIError('forbidden', 403)
-                if 'action' in value:
-                    entries = {'image-mcp': resolved_image_catalog, 'video-mcp': resolved_video_catalog,
-                               'world-analysis': analysis_catalog}[caller]
-                    if caller == 'world-analysis' and not analysis_enabled:
-                        return JSONResponse({'error': {'code': 'forbidden'}}, status_code=403,
-                                            headers={'Cache-Control': 'no-store'})
-                    result, status = channel_budget(value, caller, entries, service.accepting)
-                    if access:
-                        access.record(caller, dedicated, status)
-                    return JSONResponse(result, status_code=status, headers={'Cache-Control': 'no-store'})
-                if access:
-                    access.record(caller, False, 0)
-                # Legacy Image and World callers migrate separately.
-                if set(value) - {'model_id', 'capability', 'count', 'resolution', 'reference_count'}:
-                    raise APIError('unsupported_parameter', 422)
-                count = value.get('count', 1)
-                if type(count) is not int or not 1 <= count <= 12:
-                    raise APIError('invalid_request', 400)
-                if caller == 'image-mcp':
-                    models, capability = IMAGE_MODELS, 'image'
-                elif caller == 'world-analysis' and analysis_enabled:
-                    models, capability = available, 'analysis'
-                else:
-                    raise APIError('forbidden', 403)
-                if value.get('model_id') not in models or value.get('capability') != capability:
-                    raise APIError('capability_not_supported', 400)
-                return response({'unit': 'USD', 'amount': None, 'reason': 'rate_unknown', 'count': count})
+                entries = {'image-mcp': resolved_image_catalog, 'video-mcp': resolved_video_catalog,
+                           'world-analysis': analysis_catalog}[caller]
+                if caller == 'world-analysis' and not analysis_enabled:
+                    return JSONResponse({'error': {'code': 'forbidden'}}, status_code=403,
+                                        headers={'Cache-Control': 'no-store'})
+                result, status = channel_budget(value, caller, entries, service.accepting)
+                access.record(caller, dedicated, status)
+                return JSONResponse(result, status_code=status, headers={'Cache-Control': 'no-store'})
             if request.url.path == '/v1/video-preflight':
                 if caller != 'video-mcp':
                     raise APIError('forbidden', 403)
